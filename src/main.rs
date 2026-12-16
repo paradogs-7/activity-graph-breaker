@@ -5,49 +5,55 @@ mod prompt;
 mod workflow;
 
 use anyhow::Result;
-use config::{build_schedule, config_from_env};
-use git::{apply_schedule, commit_workflow, ensure_git_repo, push_remote};
+use config::{build_commit_schedule, load_daily_config_from_env};
+use git::{
+    commit_workflow_file, create_scheduled_commits, ensure_current_directory_is_git_repository,
+    push_commits_to_remote,
+};
 use graph::render_graph;
-use prompt::{ask_bool, collect_config, print_step};
+use prompt::{collect_interactive_config, print_step_header, prompt_yes_no};
 use std::env;
-use workflow::write_workflow;
+use workflow::write_daily_workflow_file;
 
 fn main() -> Result<()> {
-    let mode = env::args().nth(1);
-    if mode.as_deref() == Some("daily") {
+    let cli_subcommand = env::args().nth(1);
+    if cli_subcommand.as_deref() == Some("daily") {
         return run_daily_mode();
     }
-    run_interactive()
+    run_interactive_mode()
 }
 
-fn run_interactive() -> Result<()> {
-    let cfg = collect_config()?;
-    let mut rng = rand::thread_rng();
+fn run_interactive_mode() -> Result<()> {
+    ensure_current_directory_is_git_repository()?;
 
-    print_step(
-        "Step 6: Generating Commits",
+    let run_config = collect_interactive_config()?;
+    let mut random_generator = rand::thread_rng();
+
+    print_step_header(
+        "Step 5: Generating Commits",
         "Creating backdated commits according to your schedule.",
     );
-    let schedule = build_schedule(&cfg, &mut rng);
-    let total = apply_schedule(&cfg, &schedule, &mut rng)?;
-    println!("Created {} commits.", total);
+    let commit_schedule = build_commit_schedule(&run_config, &mut random_generator);
+    let created_commit_count =
+        create_scheduled_commits(&run_config, &commit_schedule, &mut random_generator)?;
+    println!("Created {} commits.", created_commit_count);
 
-    let mut has_wf_commit = false;
-    if cfg.use_workflow {
-        let wf_path = write_workflow(&cfg)?;
-        has_wf_commit = commit_workflow(&cfg.repo_dir, &wf_path)?;
-        println!("Workflow saved at {:?}.", wf_path);
+    let mut workflow_commit_created = false;
+    if run_config.enable_daily_workflow {
+        let workflow_file_path = write_daily_workflow_file(&run_config)?;
+        workflow_commit_created = commit_workflow_file(&workflow_file_path)?;
+        println!("Workflow saved at {:?}.", workflow_file_path);
     }
 
-    render_graph(&schedule);
+    render_graph(&commit_schedule);
 
-    if total > 0 || has_wf_commit {
-        print_step(
-            "Step 7: Remote Push",
+    if created_commit_count > 0 || workflow_commit_created {
+        print_step_header(
+            "Step 6: Remote Push",
             "Push all generated commits and workflow updates to your remote repository.",
         );
-        if ask_bool("Push changes to remote? (y/n): ")? {
-            push_remote(&cfg.repo_dir)?;
+        if prompt_yes_no("Push changes to remote? (y/n): ")? {
+            push_commits_to_remote()?;
             println!("Pushed to remote.");
         }
     }
@@ -56,16 +62,17 @@ fn run_interactive() -> Result<()> {
 }
 
 fn run_daily_mode() -> Result<()> {
-    let cfg = config_from_env()?;
-    ensure_git_repo(&cfg.repo_dir)?;
+    let run_config = load_daily_config_from_env()?;
+    ensure_current_directory_is_git_repository()?;
 
-    let mut rng = rand::thread_rng();
-    let schedule = build_schedule(&cfg, &mut rng);
-    let total = apply_schedule(&cfg, &schedule, &mut rng)?;
-    println!("Daily run created {} commits.", total);
+    let mut random_generator = rand::thread_rng();
+    let commit_schedule = build_commit_schedule(&run_config, &mut random_generator);
+    let created_commit_count =
+        create_scheduled_commits(&run_config, &commit_schedule, &mut random_generator)?;
+    println!("Daily run created {} commits.", created_commit_count);
 
-    if total > 0 {
-        push_remote(&cfg.repo_dir)?;
+    if created_commit_count > 0 {
+        push_commits_to_remote()?;
         println!("Pushed daily commits to remote.");
     }
 

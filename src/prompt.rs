@@ -1,72 +1,65 @@
 use crate::config::{CommitRange, DateSpan, OvertimeRule, RunConfig};
-use crate::git::ensure_git_repo;
 use anyhow::{bail, Result};
 use chrono::NaiveDate;
 use std::io::{self, Write};
-use std::path::PathBuf;
 
-pub fn collect_config() -> Result<RunConfig> {
-    print_step(
-        "Step 1: Target Repository",
-        "Choose whether to target a custom repository path or use the current directory.",
-    );
-    let repo_dir = ask_repo_dir()?;
+const DEFAULT_ACTIVITY_FILE_NAME: &str = "activity.txt";
 
-    print_step(
-        "Step 2: Date Range",
+pub fn collect_interactive_config() -> Result<RunConfig> {
+    print_step_header(
+        "Step 1: Date Range",
         "Set the start and end dates for generating backdated commits.",
     );
-    let span = ask_date_span()?;
+    let date_span = prompt_date_span()?;
 
-    print_step(
-        "Step 3: Commit Volume and Overtime Days",
+    print_step_header(
+        "Step 2: Commit Volume and Overtime Days",
         "Define daily commit limits and optionally enable high-activity overtime days.",
     );
-    let use_overtime = ask_bool("Enable overtime days? (y/n): ")?;
+    let enable_overtime_days = prompt_yes_no("Enable overtime days? (y/n): ")?;
 
-    let (normal, overtime) = if use_overtime {
-        let normal = ask_commit_range("Normal day")?;
-        let chance = ask_percent("Overtime day probability (0-100): ")?;
-        let ot_range = ask_commit_range("Overtime day")?;
-        let rule = OvertimeRule::new(chance, ot_range)?;
-        (normal, Some(rule))
+    let (normal_day_range, overtime_rule) = if enable_overtime_days {
+        let normal_range = prompt_commit_range("Normal day")?;
+        let overtime_probability = prompt_percentage("Overtime day probability (0-100): ")?;
+        let overtime_range = prompt_commit_range("Overtime day")?;
+        let rule = OvertimeRule::new(overtime_probability, overtime_range)?;
+        (normal_range, Some(rule))
     } else {
-        let normal = ask_commit_range("Daily")?;
-        (normal, None)
+        let daily_range = prompt_commit_range("Daily")?;
+        (daily_range, None)
     };
 
-    print_step(
-        "Step 4: Off Days",
+    print_step_header(
+        "Step 3: Off Days",
         "Optionally leave random days with zero commits for a natural activity pattern.",
     );
-    let off_day_pct = ask_off_day_pct()?;
+    let off_day_probability_percent = prompt_off_day_probability()?;
 
-    print_step(
-        "Step 5: GitHub Workflows",
+    print_step_header(
+        "Step 4: GitHub Workflows",
         "Optionally create a daily GitHub Actions workflow that applies these same rules.",
     );
-    let use_workflow = ask_bool("Enable daily GitHub Workflow? (y/n): ")?;
+    let enable_daily_workflow = prompt_yes_no("Enable daily GitHub Workflow? (y/n): ")?;
 
     Ok(RunConfig {
-        span,
-        normal,
-        overtime,
-        off_day_pct,
-        use_workflow,
-        repo_dir,
-        target_file: String::from("activity.txt"),
+        date_span,
+        normal_day_range,
+        overtime_rule,
+        off_day_probability_percent,
+        enable_daily_workflow,
+        target_file_path: String::from(DEFAULT_ACTIVITY_FILE_NAME),
     })
 }
 
-pub fn print_step(title: &str, desc: &str) {
-    println!("\n=== {} ===", title);
-    println!("{}", desc);
+pub fn print_step_header(step_title: &str, step_description: &str) {
+    println!("\n=== {} ===", step_title);
+    println!("{}", step_description);
 }
 
-pub fn ask_bool(msg: &str) -> Result<bool> {
+pub fn prompt_yes_no(prompt_message: &str) -> Result<bool> {
     loop {
-        let raw = ask_line(msg)?.to_lowercase();
-        match raw.as_str() {
+        let normalized_answer = read_trimmed_input_line(prompt_message)?.to_lowercase();
+        match normalized_answer.as_str() {
             "y" | "yes" => return Ok(true),
             "n" | "no" => return Ok(false),
             _ => println!("Please enter y or n."),
@@ -74,100 +67,79 @@ pub fn ask_bool(msg: &str) -> Result<bool> {
     }
 }
 
-fn ask_repo_dir() -> Result<PathBuf> {
-    let use_custom = ask_bool("Select a custom target repository? (y/n): ")?;
-    if !use_custom {
-        let path = PathBuf::from(".");
-        ensure_git_repo(&path)?;
-        return Ok(path);
-    }
-
-    loop {
-        let raw = ask_line("Target repository path: ")?;
-        if raw.is_empty() {
-            println!("Path cannot be empty.");
-            continue;
-        }
-        let path = PathBuf::from(raw);
-        if ensure_git_repo(&path).is_ok() {
-            return Ok(path);
-        }
-        println!("Not a valid git repository. Try again.");
-    }
-}
-
-fn ask_line(msg: &str) -> Result<String> {
-    print!("{}", msg);
+fn read_trimmed_input_line(prompt_message: &str) -> Result<String> {
+    print!("{}", prompt_message);
     io::stdout().flush()?;
 
-    let mut buf = String::new();
-    let bytes = io::stdin().read_line(&mut buf)?;
-    if bytes == 0 {
+    let mut input_buffer = String::new();
+    let bytes_read = io::stdin().read_line(&mut input_buffer)?;
+    if bytes_read == 0 {
         bail!("Unexpected end of input");
     }
 
-    Ok(buf.trim().to_string())
+    Ok(input_buffer.trim().to_string())
 }
 
-fn ask_date(msg: &str) -> Result<NaiveDate> {
+fn prompt_calendar_date(prompt_message: &str) -> Result<NaiveDate> {
     loop {
-        let raw = ask_line(msg)?;
-        match NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
-            Ok(date) => return Ok(date),
+        let raw_date_input = read_trimmed_input_line(prompt_message)?;
+        match NaiveDate::parse_from_str(&raw_date_input, "%Y-%m-%d") {
+            Ok(parsed_date) => return Ok(parsed_date),
             Err(_) => println!("Invalid format. Use YYYY-MM-DD."),
         }
     }
 }
 
-fn ask_date_span() -> Result<DateSpan> {
+fn prompt_date_span() -> Result<DateSpan> {
     loop {
-        let start = ask_date("Start date (YYYY-MM-DD): ")?;
-        let end = ask_date("End date (YYYY-MM-DD): ")?;
-        match DateSpan::new(start, end) {
-            Ok(span) => return Ok(span),
-            Err(err) => println!("{}.", err),
+        let start_date = prompt_calendar_date("Start date (YYYY-MM-DD): ")?;
+        let end_date = prompt_calendar_date("End date (YYYY-MM-DD): ")?;
+        match DateSpan::new(start_date, end_date) {
+            Ok(date_span) => return Ok(date_span),
+            Err(validation_error) => println!("{}.", validation_error),
         }
     }
 }
 
-fn ask_u32(msg: &str) -> Result<u32> {
+fn prompt_non_negative_integer(prompt_message: &str) -> Result<u32> {
     loop {
-        let raw = ask_line(msg)?;
-        match raw.parse::<u32>() {
-            Ok(val) => return Ok(val),
+        let raw_number_input = read_trimmed_input_line(prompt_message)?;
+        match raw_number_input.parse::<u32>() {
+            Ok(parsed_value) => return Ok(parsed_value),
             Err(_) => println!("Please enter a valid non-negative integer."),
         }
     }
 }
 
-fn ask_percent(msg: &str) -> Result<u8> {
+fn prompt_percentage(prompt_message: &str) -> Result<u8> {
     loop {
-        let raw = ask_line(msg)?;
-        match raw.parse::<u8>() {
-            Ok(val) if val <= 100 => return Ok(val),
+        let raw_percentage_input = read_trimmed_input_line(prompt_message)?;
+        match raw_percentage_input.parse::<u8>() {
+            Ok(parsed_percentage) if parsed_percentage <= 100 => return Ok(parsed_percentage),
             _ => println!("Please enter an integer between 0 and 100."),
         }
     }
 }
 
-fn ask_commit_range(label: &str) -> Result<CommitRange> {
+fn prompt_commit_range(day_category_label: &str) -> Result<CommitRange> {
     loop {
-        let min_msg = format!("{} min commits: ", label);
-        let max_msg = format!("{} max commits: ", label);
-        let min = ask_u32(&min_msg)?;
-        let max = ask_u32(&max_msg)?;
-        match CommitRange::new(min, max) {
-            Ok(range) => return Ok(range),
-            Err(err) => println!("{}.", err),
+        let min_prompt = format!("{} min commits: ", day_category_label);
+        let max_prompt = format!("{} max commits: ", day_category_label);
+        let min_commits = prompt_non_negative_integer(&min_prompt)?;
+        let max_commits = prompt_non_negative_integer(&max_prompt)?;
+        match CommitRange::new(min_commits, max_commits) {
+            Ok(commit_range) => return Ok(commit_range),
+            Err(validation_error) => println!("{}.", validation_error),
         }
     }
 }
 
-fn ask_off_day_pct() -> Result<Option<u8>> {
-    let use_off_days = ask_bool("Leave random days without commits for naturalness? (y/n): ")?;
-    if !use_off_days {
+fn prompt_off_day_probability() -> Result<Option<u8>> {
+    let enable_off_days =
+        prompt_yes_no("Leave random days without commits for naturalness? (y/n): ")?;
+    if !enable_off_days {
         return Ok(None);
     }
-    let pct = ask_percent("Off-day probability (0-100): ")?;
-    Ok(Some(pct))
+    let probability_percent = prompt_percentage("Off-day probability (0-100): ")?;
+    Ok(Some(probability_percent))
 }

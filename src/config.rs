@@ -2,7 +2,8 @@ use anyhow::{bail, Context, Result};
 use chrono::{Duration, Local, NaiveDate};
 use rand::Rng;
 use std::env;
-use std::path::PathBuf;
+
+const DEFAULT_TARGET_FILE_PATH: &str = "activity.txt";
 
 pub struct CommitRange {
     pub min: u32,
@@ -17,47 +18,52 @@ impl CommitRange {
         Ok(Self { min, max })
     }
 
-    pub fn pick(&self, rng: &mut impl Rng) -> u32 {
-        rng.gen_range(self.min..=self.max)
+    pub fn pick_random_count(&self, random_generator: &mut impl Rng) -> u32 {
+        random_generator.gen_range(self.min..=self.max)
     }
 }
 
 pub struct OvertimeRule {
-    pub chance: u8,
-    pub range: CommitRange,
+    pub probability_percent: u8,
+    pub commit_range: CommitRange,
 }
 
 impl OvertimeRule {
-    pub fn new(chance: u8, range: CommitRange) -> Result<Self> {
-        if chance > 100 {
+    pub fn new(probability_percent: u8, commit_range: CommitRange) -> Result<Self> {
+        if probability_percent > 100 {
             bail!("Probability must be between 0 and 100");
         }
-        Ok(Self { chance, range })
+        Ok(Self {
+            probability_percent,
+            commit_range,
+        })
     }
 }
 
 pub struct DateSpan {
-    pub start: NaiveDate,
-    pub end: NaiveDate,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
 }
 
 impl DateSpan {
-    pub fn new(start: NaiveDate, end: NaiveDate) -> Result<Self> {
-        if start > end {
+    pub fn new(start_date: NaiveDate, end_date: NaiveDate) -> Result<Self> {
+        if start_date > end_date {
             bail!("Start date cannot be after end date");
         }
-        Ok(Self { start, end })
+        Ok(Self {
+            start_date,
+            end_date,
+        })
     }
 }
 
 pub struct RunConfig {
-    pub span: DateSpan,
-    pub normal: CommitRange,
-    pub overtime: Option<OvertimeRule>,
-    pub off_day_pct: Option<u8>,
-    pub use_workflow: bool,
-    pub repo_dir: PathBuf,
-    pub target_file: String,
+    pub date_span: DateSpan,
+    pub normal_day_range: CommitRange,
+    pub overtime_rule: Option<OvertimeRule>,
+    pub off_day_probability_percent: Option<u8>,
+    pub enable_daily_workflow: bool,
+    pub target_file_path: String,
 }
 
 pub struct DayPlan {
@@ -65,97 +71,112 @@ pub struct DayPlan {
     pub commits: u32,
 }
 
-pub fn build_schedule(cfg: &RunConfig, rng: &mut impl Rng) -> Vec<DayPlan> {
-    let mut schedule = Vec::new();
-    let mut day = cfg.span.start;
+pub fn build_commit_schedule(
+    run_config: &RunConfig,
+    random_generator: &mut impl Rng,
+) -> Vec<DayPlan> {
+    let mut commit_schedule = Vec::new();
+    let mut current_date = run_config.date_span.start_date;
 
-    while day <= cfg.span.end {
-        let commits = pick_day_commits(cfg, rng);
-        schedule.push(DayPlan { date: day, commits });
-        day += Duration::days(1);
+    while current_date <= run_config.date_span.end_date {
+        let daily_commit_count = select_commit_count_for_day(run_config, random_generator);
+        commit_schedule.push(DayPlan {
+            date: current_date,
+            commits: daily_commit_count,
+        });
+        current_date += Duration::days(1);
     }
 
-    schedule
+    commit_schedule
 }
 
-pub fn config_from_env() -> Result<RunConfig> {
-    let today = Local::now().date_naive();
-    let span = DateSpan::new(today, today)?;
-    let norm_min = read_env_u32("NORMAL_MIN")?;
-    let norm_max = read_env_u32("NORMAL_MAX")?;
-    let normal = CommitRange::new(norm_min, norm_max)?;
+pub fn load_daily_config_from_env() -> Result<RunConfig> {
+    let today_date = Local::now().date_naive();
+    let date_span = DateSpan::new(today_date, today_date)?;
+    let normal_min_commits = read_required_env_u32("NORMAL_MIN")?;
+    let normal_max_commits = read_required_env_u32("NORMAL_MAX")?;
+    let normal_day_range = CommitRange::new(normal_min_commits, normal_max_commits)?;
 
-    let overtime = match read_env_opt_u8("OVERTIME_CHANCE")? {
-        Some(chance) => {
-            let ot_min = read_env_u32("OVERTIME_MIN")?;
-            let ot_max = read_env_u32("OVERTIME_MAX")?;
-            let ot_range = CommitRange::new(ot_min, ot_max)?;
-            Some(OvertimeRule::new(chance, ot_range)?)
+    let overtime_rule = match read_optional_env_percentage("OVERTIME_CHANCE")? {
+        Some(probability_percent) => {
+            let overtime_min_commits = read_required_env_u32("OVERTIME_MIN")?;
+            let overtime_max_commits = read_required_env_u32("OVERTIME_MAX")?;
+            let overtime_range = CommitRange::new(overtime_min_commits, overtime_max_commits)?;
+            Some(OvertimeRule::new(probability_percent, overtime_range)?)
         }
         None => None,
     };
 
-    let off_day_pct = read_env_opt_u8("OFF_DAY_PCT")?;
-    let target_file = env::var("TARGET_FILE").unwrap_or_else(|_| String::from("activity.txt"));
+    let off_day_probability_percent = read_optional_env_percentage("OFF_DAY_PCT")?;
+    let target_file_path = env::var("TARGET_FILE")
+        .ok()
+        .map(|raw_value| raw_value.trim().to_string())
+        .filter(|trimmed_value| !trimmed_value.is_empty())
+        .unwrap_or_else(|| String::from(DEFAULT_TARGET_FILE_PATH));
 
     Ok(RunConfig {
-        span,
-        normal,
-        overtime,
-        off_day_pct,
-        use_workflow: false,
-        repo_dir: PathBuf::from("."),
-        target_file,
+        date_span,
+        normal_day_range,
+        overtime_rule,
+        off_day_probability_percent,
+        enable_daily_workflow: false,
+        target_file_path,
     })
 }
 
-fn pick_day_commits(cfg: &RunConfig, rng: &mut impl Rng) -> u32 {
-    if let Some(pct) = cfg.off_day_pct {
-        if roll_percent(pct, rng) {
+fn select_commit_count_for_day(run_config: &RunConfig, random_generator: &mut impl Rng) -> u32 {
+    if let Some(off_day_probability) = run_config.off_day_probability_percent {
+        if trigger_probability_check(off_day_probability, random_generator) {
             return 0;
         }
     }
 
-    if let Some(rule) = &cfg.overtime {
-        if roll_percent(rule.chance, rng) {
-            return rule.range.pick(rng);
+    if let Some(overtime_rule) = &run_config.overtime_rule {
+        if trigger_probability_check(overtime_rule.probability_percent, random_generator) {
+            return overtime_rule
+                .commit_range
+                .pick_random_count(random_generator);
         }
     }
 
-    cfg.normal.pick(rng)
+    run_config
+        .normal_day_range
+        .pick_random_count(random_generator)
 }
 
-fn roll_percent(pct: u8, rng: &mut impl Rng) -> bool {
-    if pct == 0 {
+fn trigger_probability_check(probability_percent: u8, random_generator: &mut impl Rng) -> bool {
+    if probability_percent == 0 {
         return false;
     }
-    if pct >= 100 {
+    if probability_percent >= 100 {
         return true;
     }
-    rng.gen_range(0..100) < pct
+    random_generator.gen_range(0..100) < probability_percent
 }
 
-fn read_env_u32(key: &str) -> Result<u32> {
-    let raw = env::var(key).with_context(|| format!("Missing env var: {}", key))?;
-    raw.trim()
+fn read_required_env_u32(variable_name: &str) -> Result<u32> {
+    let raw_value =
+        env::var(variable_name).with_context(|| format!("Missing env var: {}", variable_name))?;
+    raw_value
+        .trim()
         .parse::<u32>()
-        .with_context(|| format!("Invalid u32 in env var: {}", key))
+        .with_context(|| format!("Invalid u32 in env var: {}", variable_name))
 }
 
-fn read_env_opt_u8(key: &str) -> Result<Option<u8>> {
-    match env::var(key) {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
+fn read_optional_env_percentage(variable_name: &str) -> Result<Option<u8>> {
+    match env::var(variable_name) {
+        Ok(raw_value) => {
+            let trimmed_value = raw_value.trim();
+            if trimmed_value.is_empty() {
                 return Ok(None);
             }
-            let val = trimmed
+            let parsed_percentage = trimmed_value
                 .parse::<u8>()
-                .with_context(|| format!("Invalid u8 in env var: {}", key))?;
-            if val > 100 {
-                bail!("Env var {} must be between 0 and 100", key);
+                .with_context(|| format!("Invalid u8 in env var: {}", variable_name))?;
+            if parsed_percentage > 100 {
+                bail!("Env var {} must be between 0 and 100", variable_name);
             }
-            Ok(Some(val))
+            Ok(Some(parsed_percentage))
         }
         Err(_) => Ok(None),
     }

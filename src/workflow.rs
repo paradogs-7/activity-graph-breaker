@@ -3,29 +3,32 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::PathBuf;
 
-pub fn write_workflow(cfg: &RunConfig) -> Result<PathBuf> {
-    let wf_dir = cfg.repo_dir.join(".github").join("workflows");
-    fs::create_dir_all(&wf_dir).context("Failed to create workflows directory")?;
+const WORKFLOW_DIRECTORY_PATH: &str = ".github/workflows";
+const WORKFLOW_FILE_PATH: &str = ".github/workflows/daily-activity.yml";
 
-    let wf_file = wf_dir.join("daily-activity.yml");
-    let yaml = render_yaml(cfg);
-    fs::write(&wf_file, yaml).context("Failed to write workflow file")?;
+pub fn write_daily_workflow_file(run_config: &RunConfig) -> Result<PathBuf> {
+    fs::create_dir_all(WORKFLOW_DIRECTORY_PATH).context("Failed to create workflows directory")?;
 
-    Ok(PathBuf::from(".github/workflows/daily-activity.yml"))
+    let workflow_yaml_content = render_daily_workflow_yaml(run_config);
+    fs::write(WORKFLOW_FILE_PATH, workflow_yaml_content)
+        .context("Failed to write workflow file")?;
+
+    Ok(PathBuf::from(WORKFLOW_FILE_PATH))
 }
 
-fn render_yaml(cfg: &RunConfig) -> String {
-    let (ot_chance, ot_min, ot_max) = match &cfg.overtime {
-        Some(rule) => (
-            rule.chance.to_string(),
-            rule.range.min.to_string(),
-            rule.range.max.to_string(),
+fn render_daily_workflow_yaml(run_config: &RunConfig) -> String {
+    let (overtime_chance_str, overtime_min_str, overtime_max_str) = match &run_config.overtime_rule
+    {
+        Some(overtime_rule) => (
+            overtime_rule.probability_percent.to_string(),
+            overtime_rule.commit_range.min.to_string(),
+            overtime_rule.commit_range.max.to_string(),
         ),
         None => (String::new(), String::new(), String::new()),
     };
 
-    let off_pct = match cfg.off_day_pct {
-        Some(pct) => pct.to_string(),
+    let off_day_percent_str = match run_config.off_day_probability_percent {
+        Some(probability_percent) => probability_percent.to_string(),
         None => String::new(),
     };
 
@@ -60,12 +63,12 @@ jobs:\n\
           OFF_DAY_PCT: \"{}\"\n\
           TARGET_FILE: \"{}\"\n\
         run: cargo run --release -- daily\n",
-        cfg.normal.min,
-        cfg.normal.max,
-        ot_chance,
-        ot_min,
-        ot_max,
-        off_pct,
-        cfg.target_file
+        run_config.normal_day_range.min,
+        run_config.normal_day_range.max,
+        overtime_chance_str,
+        overtime_min_str,
+        overtime_max_str,
+        off_day_percent_str,
+        run_config.target_file_path
     )
 }
