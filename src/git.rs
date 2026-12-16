@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+const PUSH_BATCH: usize = 500;
+
 pub fn ensure_git_repo(repo_dir: &Path) -> Result<()> {
     if !repo_dir.join(".git").exists() {
         bail!("Directory is not a git repository: {:?}", repo_dir);
@@ -44,7 +46,59 @@ pub fn commit_workflow(repo_dir: &Path, wf_path: &Path) -> Result<bool> {
 }
 
 pub fn push_remote(repo_dir: &Path) -> Result<()> {
-    run_git(repo_dir, &["push"], &[])
+    let target = match upstream_target(repo_dir) {
+        Ok(val) => val,
+        Err(_) => return run_git(repo_dir, &["push"], &[]),
+    };
+
+    let shas = unpushed_shas(repo_dir)?;
+    if shas.is_empty() {
+        return Ok(());
+    }
+
+    if shas.len() <= PUSH_BATCH {
+        return run_git(repo_dir, &["push"], &[]);
+    }
+
+    push_in_batches(repo_dir, &target.0, &target.1, &shas)
+}
+
+fn push_in_batches(repo_dir: &Path, remote: &str, branch: &str, shas: &[String]) -> Result<()> {
+    let total = shas.len();
+    let batches = (total + PUSH_BATCH - 1) / PUSH_BATCH;
+
+    for (idx, chunk) in shas.chunks(PUSH_BATCH).enumerate() {
+        let sha = &chunk[chunk.len() - 1];
+        let refspec = format!("{}:refs/heads/{}", sha, branch);
+        run_git(repo_dir, &["push", remote, &refspec], &[])?;
+        let done = ((idx + 1) * PUSH_BATCH).min(total);
+        println!("Pushed batch {}/{} ({}/{} commits).", idx + 1, batches, done, total);
+    }
+
+    Ok(())
+}
+
+fn upstream_target(repo_dir: &Path) -> Result<(String, String)> {
+    let raw = run_git_stdout(
+        repo_dir,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )?;
+    let (remote, branch) = raw
+        .trim()
+        .split_once('/')
+        .context("Invalid upstream format")?;
+    Ok((remote.to_string(), branch.to_string()))
+}
+
+fn unpushed_shas(repo_dir: &Path) -> Result<Vec<String>> {
+    let raw = run_git_stdout(repo_dir, &["rev-list", "--reverse", "@{u}..HEAD"])?;
+    let shas = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect();
+    Ok(shas)
 }
 
 fn commit_for_day(
@@ -90,6 +144,21 @@ fn run_git(repo_dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<()> 
     }
 
     Ok(())
+}
+
+fn run_git_stdout(repo_dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .current_dir(repo_dir)
+        .args(args)
+        .output()
+        .context("Failed to execute git")?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("git {:?} failed: {}", args, err.trim());
+    }
+
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 fn random_iso_time(date: NaiveDate, offset: &str, rng: &mut impl Rng) -> String {
