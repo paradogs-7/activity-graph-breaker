@@ -19,8 +19,8 @@ pub fn collect_interactive_config() -> Result<RunConfig> {
     let enable_overtime_days = prompt_yes_no("Enable overtime days? (y/n): ")?;
 
     let (normal_day_range, overtime_rule) = if enable_overtime_days {
-        let normal_range = prompt_commit_range("Normal day")?;
         let overtime_probability = prompt_percentage("Overtime day probability (0-100): ")?;
+        let normal_range = prompt_commit_range("Normal day")?;
         let overtime_range = prompt_commit_range("Overtime day")?;
         let rule = OvertimeRule::new(overtime_probability, overtime_range)?;
         (normal_range, Some(rule))
