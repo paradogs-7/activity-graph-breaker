@@ -1,0 +1,101 @@
+use crate::config::{DayPlan, RunConfig};
+use anyhow::{bail, Context, Result};
+use chrono::{Local, NaiveDate};
+use rand::Rng;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+pub fn ensure_git_repo(repo_dir: &Path) -> Result<()> {
+    if !repo_dir.join(".git").exists() {
+        bail!("Directory is not a git repository: {:?}", repo_dir);
+    }
+    Ok(())
+}
+
+pub fn apply_schedule(cfg: &RunConfig, schedule: &[DayPlan], rng: &mut impl Rng) -> Result<u32> {
+    let offset = Local::now().offset().to_string();
+    let mut total = 0u32;
+
+    for plan in schedule {
+        for idx in 1..=plan.commits {
+            let iso_time = random_iso_time(plan.date, &offset, rng);
+            let msg = format!("chore: update {} #{}", plan.date, idx);
+            commit_for_day(&cfg.repo_dir, &cfg.target_file, &iso_time, &msg, rng)?;
+            total += 1;
+        }
+    }
+
+    Ok(total)
+}
+
+pub fn commit_workflow(repo_dir: &Path, wf_path: &Path) -> Result<bool> {
+    let wf_str = wf_path.to_str().context("Invalid workflow path")?;
+    run_git(repo_dir, &["add", wf_str], &[])?;
+    if !has_staged_diff(repo_dir)? {
+        return Ok(false);
+    }
+    run_git(
+        repo_dir,
+        &["commit", "-m", "ci: configure daily activity workflow", "--quiet"],
+        &[],
+    )?;
+    Ok(true)
+}
+
+pub fn push_remote(repo_dir: &Path) -> Result<()> {
+    run_git(repo_dir, &["push"], &[])
+}
+
+fn commit_for_day(
+    repo_dir: &Path,
+    target_file: &str,
+    iso_time: &str,
+    msg: &str,
+    rng: &mut impl Rng,
+) -> Result<()> {
+    let file_path = repo_dir.join(target_file);
+    let body = format!("timestamp: {}\nnonce: {}\n", iso_time, rng.gen::<u64>());
+    fs::write(&file_path, body).context("Failed to write target file")?;
+
+    run_git(repo_dir, &["add", target_file], &[])?;
+
+    let envs = [
+        ("GIT_AUTHOR_DATE", iso_time),
+        ("GIT_COMMITTER_DATE", iso_time),
+    ];
+    run_git(repo_dir, &["commit", "-m", msg, "--quiet"], &envs)
+}
+
+fn has_staged_diff(repo_dir: &Path) -> Result<bool> {
+    let status = Command::new("git")
+        .current_dir(repo_dir)
+        .args(["diff", "--cached", "--quiet"])
+        .status()
+        .context("Failed to check staged diff")?;
+    Ok(!status.success())
+}
+
+fn run_git(repo_dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<()> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(repo_dir).args(args);
+    for (key, val) in envs {
+        cmd.env(key, val);
+    }
+
+    let out = cmd.output().context("Failed to execute git")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("git {:?} failed: {}", args, err.trim());
+    }
+
+    Ok(())
+}
+
+fn random_iso_time(date: NaiveDate, offset: &str, rng: &mut impl Rng) -> String {
+    let hour = rng.gen_range(9..=22);
+    let min = rng.gen_range(0..=59);
+    let sec = rng.gen_range(0..=59);
+    let dt = date.and_hms_opt(hour, min, sec).expect("valid time");
+    format!("{}{}", dt.format("%Y-%m-%dT%H:%M:%S"), offset)
+}
