@@ -122,7 +122,7 @@ fn render_months(year: i32, grid_start: NaiveDate, weeks: usize) {
 
 fn render_legend(total: u32, active: usize, off: usize, use_color: bool) {
     let left = format!("Total: {} commits | Active: {}d | Off: {}d", total, active, off);
-    let grid_w = 53 * 2 + 4;
+    let grid_w: usize = 53 * 2 + 4;
     let pad = grid_w.saturating_sub(left.len() + 19).max(2);
     print!(
         "{}{}Less {}{}{}{}{}More\n",
