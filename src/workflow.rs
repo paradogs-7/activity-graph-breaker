@@ -3,17 +3,21 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::PathBuf;
 
-const WORKFLOW_DIRECTORY_PATH: &str = ".github/workflows";
-const WORKFLOW_FILE_PATH: &str = ".github/workflows/daily-activity.yml";
+const WORKFLOW_RELATIVE_FILE_PATH: &str = ".github/workflows/daily-activity.yml";
 
 pub fn write_daily_workflow_file(run_config: &RunConfig) -> Result<PathBuf> {
-    fs::create_dir_all(WORKFLOW_DIRECTORY_PATH).context("Failed to create workflows directory")?;
+    let workflow_directory = run_config
+        .repository_directory
+        .join(".github")
+        .join("workflows");
+    fs::create_dir_all(&workflow_directory).context("Failed to create workflows directory")?;
 
+    let workflow_file_path = workflow_directory.join("daily-activity.yml");
     let workflow_yaml_content = render_daily_workflow_yaml(run_config);
-    fs::write(WORKFLOW_FILE_PATH, workflow_yaml_content)
+    fs::write(&workflow_file_path, workflow_yaml_content)
         .context("Failed to write workflow file")?;
 
-    Ok(PathBuf::from(WORKFLOW_FILE_PATH))
+    Ok(PathBuf::from(WORKFLOW_RELATIVE_FILE_PATH))
 }
 
 fn render_daily_workflow_yaml(run_config: &RunConfig) -> String {

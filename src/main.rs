@@ -7,8 +7,7 @@ mod workflow;
 use anyhow::Result;
 use config::{build_commit_schedule, load_daily_config_from_env};
 use git::{
-    commit_workflow_file, create_scheduled_commits, ensure_current_directory_is_git_repository,
-    push_commits_to_remote,
+    commit_workflow_file, create_scheduled_commits, ensure_git_repository, push_commits_to_remote,
 };
 use graph::render_graph;
 use prompt::{collect_interactive_config, print_step_header, prompt_yes_no};
@@ -24,13 +23,11 @@ fn main() -> Result<()> {
 }
 
 fn run_interactive_mode() -> Result<()> {
-    ensure_current_directory_is_git_repository()?;
-
     let run_config = collect_interactive_config()?;
     let mut random_generator = rand::thread_rng();
 
     print_step_header(
-        "Step 5: Generating Commits",
+        "Step 6: Generating Commits",
         "Creating backdated commits according to your schedule.",
     );
     let commit_schedule = build_commit_schedule(&run_config, &mut random_generator);
@@ -41,7 +38,8 @@ fn run_interactive_mode() -> Result<()> {
     let mut workflow_commit_created = false;
     if run_config.enable_daily_workflow {
         let workflow_file_path = write_daily_workflow_file(&run_config)?;
-        workflow_commit_created = commit_workflow_file(&workflow_file_path)?;
+        workflow_commit_created =
+            commit_workflow_file(&run_config.repository_directory, &workflow_file_path)?;
         println!("Workflow saved at {:?}.", workflow_file_path);
     }
 
@@ -49,11 +47,11 @@ fn run_interactive_mode() -> Result<()> {
 
     if created_commit_count > 0 || workflow_commit_created {
         print_step_header(
-            "Step 6: Remote Push",
+            "Step 7: Remote Push",
             "Push all generated commits and workflow updates to your remote repository.",
         );
         if prompt_yes_no("Push changes to remote? (y/n): ")? {
-            push_commits_to_remote()?;
+            push_commits_to_remote(&run_config.repository_directory)?;
             println!("Pushed to remote.");
         }
     }
@@ -63,7 +61,7 @@ fn run_interactive_mode() -> Result<()> {
 
 fn run_daily_mode() -> Result<()> {
     let run_config = load_daily_config_from_env()?;
-    ensure_current_directory_is_git_repository()?;
+    ensure_git_repository(&run_config.repository_directory)?;
 
     let mut random_generator = rand::thread_rng();
     let commit_schedule = build_commit_schedule(&run_config, &mut random_generator);
@@ -72,7 +70,7 @@ fn run_daily_mode() -> Result<()> {
     println!("Daily run created {} commits.", created_commit_count);
 
     if created_commit_count > 0 {
-        push_commits_to_remote()?;
+        push_commits_to_remote(&run_config.repository_directory)?;
         println!("Pushed daily commits to remote.");
     }
 

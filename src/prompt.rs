@@ -1,19 +1,27 @@
 use crate::config::{CommitRange, DateSpan, OvertimeRule, RunConfig};
+use crate::git::ensure_git_repository;
 use anyhow::{bail, Result};
 use chrono::NaiveDate;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 const DEFAULT_ACTIVITY_FILE_NAME: &str = "activity.txt";
 
 pub fn collect_interactive_config() -> Result<RunConfig> {
     print_step_header(
-        "Step 1: Date Range",
+        "Step 1: Target Repository",
+        "Choose whether to apply commits to the current repository or another local git repository.",
+    );
+    let repository_directory = prompt_target_repository_directory()?;
+
+    print_step_header(
+        "Step 2: Date Range",
         "Set the start and end dates for generating backdated commits.",
     );
     let date_span = prompt_date_span()?;
 
     print_step_header(
-        "Step 2: Commit Volume and Overtime Days",
+        "Step 3: Commit Volume and Overtime Days",
         "Define daily commit limits and optionally enable high-activity overtime days.",
     );
     let enable_overtime_days = prompt_yes_no("Enable overtime days? (y/n): ")?;
@@ -30,13 +38,13 @@ pub fn collect_interactive_config() -> Result<RunConfig> {
     };
 
     print_step_header(
-        "Step 3: Off Days",
+        "Step 4: Off Days",
         "Optionally leave random days with zero commits for a natural activity pattern.",
     );
     let off_day_probability_percent = prompt_off_day_probability()?;
 
     print_step_header(
-        "Step 4: GitHub Workflows",
+        "Step 5: GitHub Workflows",
         "Optionally create a daily GitHub Actions workflow that applies these same rules.",
     );
     let enable_daily_workflow = prompt_yes_no("Enable daily GitHub Workflow? (y/n): ")?;
@@ -47,6 +55,7 @@ pub fn collect_interactive_config() -> Result<RunConfig> {
         overtime_rule,
         off_day_probability_percent,
         enable_daily_workflow,
+        repository_directory,
         target_file_path: String::from(DEFAULT_ACTIVITY_FILE_NAME),
     })
 }
@@ -64,6 +73,40 @@ pub fn prompt_yes_no(prompt_message: &str) -> Result<bool> {
             "n" | "no" => return Ok(false),
             _ => println!("Please enter y or n."),
         }
+    }
+}
+
+fn prompt_target_repository_directory() -> Result<PathBuf> {
+    loop {
+        let use_other_repository =
+            prompt_yes_no("Apply commits to another local git repository? (y/n): ")?;
+        if !use_other_repository {
+            let current_directory = PathBuf::from(".");
+            if ensure_git_repository(&current_directory).is_ok() {
+                return Ok(current_directory);
+            }
+            println!(
+                "Current directory is not a git repository. Please select another local repository."
+            );
+            continue;
+        }
+
+        return prompt_existing_repository_path();
+    }
+}
+
+fn prompt_existing_repository_path() -> Result<PathBuf> {
+    loop {
+        let raw_directory_input = read_trimmed_input_line("Target repository directory path: ")?;
+        if raw_directory_input.is_empty() {
+            println!("Directory path cannot be empty.");
+            continue;
+        }
+        let candidate_repository_path = PathBuf::from(raw_directory_input);
+        if ensure_git_repository(&candidate_repository_path).is_ok() {
+            return Ok(candidate_repository_path);
+        }
+        println!("Not a valid git repository. Try again.");
     }
 }
 

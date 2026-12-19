@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use chrono::{Duration, Local, NaiveDate};
 use rand::Rng;
 use std::env;
+use std::path::PathBuf;
 
 const DEFAULT_TARGET_FILE_PATH: &str = "activity.txt";
 
@@ -63,6 +64,7 @@ pub struct RunConfig {
     pub overtime_rule: Option<OvertimeRule>,
     pub off_day_probability_percent: Option<u8>,
     pub enable_daily_workflow: bool,
+    pub repository_directory: PathBuf,
     pub target_file_path: String,
 }
 
@@ -120,6 +122,7 @@ pub fn load_daily_config_from_env() -> Result<RunConfig> {
         overtime_rule,
         off_day_probability_percent,
         enable_daily_workflow: false,
+        repository_directory: PathBuf::from("."),
         target_file_path,
     })
 }
